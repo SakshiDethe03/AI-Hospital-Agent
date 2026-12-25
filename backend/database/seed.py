@@ -1,22 +1,52 @@
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from backend.database.connection import connect, initialize
+from sqlalchemy import select
+
+from backend.database.connection import SessionLocal, initialize
+from backend.database.models import Doctor, Slot
+
+DEMO_DOCTORS = [
+    ("Dr. Meera Rao", "Dermatology"),
+    ("Dr. Arjun Shah", "Dermatology"),
+    ("Dr. Maya Sen", "Pediatrics"),
+    ("Dr. Rohan Kulkarni", "General Medicine"),
+]
+
+SLOT_HOURS_UTC = (10, 14, 18)  # morning, afternoon, evening
 
 
-def seed(path: str | None = None) -> None:
-    initialize(path)
-    with closing(connect(path)) as db, db:
-        db.executemany("INSERT OR IGNORE INTO doctors VALUES (?, ?, ?)", [
-            (1, "Dr. Meera Rao", "Dermatology"),
-            (2, "Dr. Arjun Shah", "Dermatology"),
-            (3, "Dr. Maya Sen", "Pediatrics"),
-        ])
-        day = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=16, minute=0, second=0, microsecond=0)
-        for doctor in range(1, 4):
+def seed() -> None:
+    initialize()
+    base_day = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+        minute=0, second=0, microsecond=0
+    )
+
+    with SessionLocal() as db:
+        for name, specialty in DEMO_DOCTORS:
+            doctor = db.scalar(
+                select(Doctor).where(
+                    Doctor.name == name,
+                    Doctor.specialty == specialty,
+                )
+            )
+            if doctor is None:
+                doctor = Doctor(name=name, specialty=specialty)
+                db.add(doctor)
+                db.flush()  # assigns doctor.id now, before committing
+
             for offset in range(3):
-                start = (day + timedelta(days=offset)).isoformat(timespec="seconds")
-                db.execute("INSERT OR IGNORE INTO slots(doctor_id, starts_at) VALUES (?, ?)", (doctor, start))
+                for hour in SLOT_HOURS_UTC:
+                    starts_at = (base_day + timedelta(days=offset)).replace(hour=hour)
+                    exists = db.scalar(
+                        select(Slot).where(
+                            Slot.doctor_id == doctor.id,
+                            Slot.starts_at == starts_at,
+                        )
+                    )
+                    if exists is None:
+                        db.add(Slot(doctor_id=doctor.id, starts_at=starts_at))
+
+        db.commit()
 
 
 if __name__ == "__main__":

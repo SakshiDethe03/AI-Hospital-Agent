@@ -1,69 +1,168 @@
-from contextlib import closing
 from datetime import datetime, timezone
 
-from backend.database.connection import connect
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from backend.database.models import Appointment, Doctor, Slot
 
 
 class BookingError(ValueError):
     pass
 
 
-def available_slots(specialty: str, path: str | None = None) -> list[dict]:
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with closing(connect(path)) as db:
-        rows = db.execute("""
-            SELECT s.id, s.starts_at, d.name AS doctor, d.specialty
-            FROM slots s JOIN doctors d ON d.id = s.doctor_id
-            WHERE lower(d.specialty) = lower(?) AND s.starts_at > ?
-            AND NOT EXISTS (SELECT 1 FROM appointments a
-                WHERE a.slot_id = s.id AND a.status = 'booked')
-            ORDER BY s.starts_at
-        """, (specialty.strip(), now)).fetchall()
-        return [dict(row) for row in rows]
+def available_slots(db: Session, specialty: str) -> list[dict]:
+    now = datetime.now(timezone.utc)
+    already_booked = exists().where(
+        Appointment.slot_id == Slot.id,
+        Appointment.status == "booked",
+    )
+
+    stmt = (
+        select(
+            Slot.id,
+            Slot.starts_at,
+            Doctor.name.label("doctor"),
+            Doctor.specialty,
+        )
+        .join(Doctor, Doctor.id == Slot.doctor_id)
+        .where(
+            func.lower(Doctor.specialty) == specialty.strip().lower(),
+            Slot.starts_at > now,
+            ~already_booked,
+        )
+        .order_by(Slot.starts_at)
+    )
+
+    rows = db.execute(stmt).mappings().all()
+    return [
+        {
+            "id": row["id"],
+            "starts_at": row["starts_at"].isoformat(),
+            "doctor": row["doctor"],
+            "specialty": row["specialty"],
+        }
+        for row in rows
+    ]
 
 
-def book(slot_id: int, patient_name: str, confirmed: bool, path: str | None = None) -> dict:
+def book(
+    db: Session,
+    slot_id: int,
+    patient_name: str,
+    confirmed: bool,
+    patient_email: str = "",
+) -> dict:
     if not confirmed:
         raise BookingError("Explicit confirmation is required.")
+
     name = patient_name.strip()
     if not name:
         raise BookingError("Patient name is required.")
-    with closing(connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        slot = db.execute("SELECT starts_at FROM slots WHERE id = ?", (slot_id,)).fetchone()
-        if slot is None:
-            raise BookingError("Slot not found.")
-        if datetime.fromisoformat(slot["starts_at"]) <= datetime.now(timezone.utc):
-            raise BookingError("Slot is in the past.")
-        if db.execute("SELECT 1 FROM appointments WHERE slot_id = ? AND status = 'booked'", (slot_id,)).fetchone():
-            raise BookingError("Slot is already booked.")
-        cursor = db.execute("INSERT INTO appointments(slot_id, patient_name) VALUES (?, ?)", (slot_id, name))
-        return {"id": cursor.lastrowid, "slot_id": slot_id, "patient_name": name, "status": "booked"}
+
+    slot = db.scalar(select(Slot).where(Slot.id == slot_id).with_for_update())
+    if slot is None:
+        raise BookingError("Slot not found.")
+    if slot.starts_at <= datetime.now(timezone.utc):
+        raise BookingError("Slot is in the past.")
+
+    existing = db.scalar(
+        select(Appointment.id).where(
+            Appointment.slot_id == slot_id,
+            Appointment.status == "booked",
+        )
+    )
+    if existing is not None:
+        raise BookingError("Slot is already booked.")
+
+    appointment = Appointment(
+        slot_id=slot_id,
+        patient_name=name,
+        patient_email=patient_email.strip(),
+        status="booked",
+    )
+    db.add(appointment)
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise BookingError("Slot is already booked.") from exc
+
+    db.refresh(appointment)
+    return {
+        "id": appointment.id,
+        "slot_id": appointment.slot_id,
+        "patient_name": appointment.patient_name,
+        "patient_email": appointment.patient_email,
+        "status": appointment.status,
+    }
 
 
-def cancel(appointment_id: int, confirmed: bool, path: str | None = None) -> dict:
+def cancel(db: Session, appointment_id: int, confirmed: bool) -> dict:
     if not confirmed:
         raise BookingError("Explicit confirmation is required.")
-    with closing(connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        cursor = db.execute("UPDATE appointments SET status = 'cancelled' WHERE id = ? AND status = 'booked'", (appointment_id,))
-        if not cursor.rowcount:
-            raise BookingError("Active appointment not found.")
-        return {"id": appointment_id, "status": "cancelled"}
+
+    appointment = db.scalar(
+        select(Appointment)
+        .where(
+            Appointment.id == appointment_id,
+            Appointment.status == "booked",
+        )
+        .with_for_update()
+    )
+    if appointment is None:
+        raise BookingError("Active appointment not found.")
+
+    appointment.status = "cancelled"
+    db.commit()
+    return {"id": appointment.id, "status": appointment.status}
 
 
-def reschedule(appointment_id: int, slot_id: int, confirmed: bool, path: str | None = None) -> dict:
+def reschedule(
+    db: Session, appointment_id: int, slot_id: int, confirmed: bool
+) -> dict:
     if not confirmed:
         raise BookingError("Explicit confirmation is required.")
-    with closing(connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        appointment = db.execute("SELECT id FROM appointments WHERE id = ? AND status = 'booked'", (appointment_id,)).fetchone()
-        slot = db.execute("SELECT starts_at FROM slots WHERE id = ?", (slot_id,)).fetchone()
-        if not appointment or not slot:
-            raise BookingError("Appointment or slot not found.")
-        if datetime.fromisoformat(slot["starts_at"]) <= datetime.now(timezone.utc):
-            raise BookingError("Slot is in the past.")
-        if db.execute("SELECT 1 FROM appointments WHERE slot_id = ? AND status = 'booked'", (slot_id,)).fetchone():
-            raise BookingError("Slot is already booked.")
-        db.execute("UPDATE appointments SET slot_id = ? WHERE id = ?", (slot_id, appointment_id))
-        return {"id": appointment_id, "slot_id": slot_id, "status": "booked"}
+
+    appointment = db.scalar(
+        select(Appointment)
+        .where(
+            Appointment.id == appointment_id,
+            Appointment.status == "booked",
+        )
+        .with_for_update()
+    )
+    if appointment is None:
+        raise BookingError("Active appointment not found.")
+
+    if appointment.slot_id == slot_id:
+        raise BookingError("Appointment is already booked for this slot.")
+
+    slot = db.scalar(select(Slot).where(Slot.id == slot_id).with_for_update())
+    if slot is None:
+        raise BookingError("Slot not found.")
+    if slot.starts_at <= datetime.now(timezone.utc):
+        raise BookingError("Slot is in the past.")
+
+    existing = db.scalar(
+        select(Appointment.id).where(
+            Appointment.slot_id == slot_id,
+            Appointment.status == "booked",
+        )
+    )
+    if existing is not None:
+        raise BookingError("Slot is already booked.")
+
+    appointment.slot_id = slot_id
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise BookingError("Slot is already booked.") from exc
+
+    return {
+        "id": appointment.id,
+        "slot_id": appointment.slot_id,
+        "status": appointment.status,
+    }

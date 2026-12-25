@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from backend.database.connection import initialize
+from backend.database.connection import get_db, initialize
 from backend.services import appointments
 
 
@@ -19,6 +21,7 @@ app = FastAPI(title="AI Hospital Appointment Agent", version="0.1.0", lifespan=l
 class BookingRequest(BaseModel):
     slot_id: int
     patient_name: str = Field(min_length=1, max_length=120)
+    patient_email: str = Field(default="", max_length=255)
     confirmed: bool = False
 
 
@@ -43,25 +46,39 @@ def home():
 
 
 @app.get("/health")
-def health():
-    return {"status": "healthy"}
+def health(db: Session = Depends(get_db)):
+    db.execute(text("SELECT 1"))
+    return {"status": "healthy", "database": "connected"}
 
 
 @app.get("/slots")
-def slots(specialty: str):
-    return appointments.available_slots(specialty)
+def slots(specialty: str, db: Session = Depends(get_db)):
+    return appointments.available_slots(db, specialty)
 
 
 @app.post("/appointments", status_code=201)
-def create_appointment(request: BookingRequest):
-    return perform(appointments.book, request.slot_id, request.patient_name, request.confirmed)
+def create_appointment(request: BookingRequest, db: Session = Depends(get_db)):
+    return perform(
+        appointments.book,
+        db,
+        request.slot_id,
+        request.patient_name,
+        request.confirmed,
+        request.patient_email,
+    )
 
 
 @app.post("/appointments/{appointment_id}/cancel")
-def cancel_appointment(appointment_id: int, request: Confirmation):
-    return perform(appointments.cancel, appointment_id, request.confirmed)
+def cancel_appointment(
+    appointment_id: int, request: Confirmation, db: Session = Depends(get_db)
+):
+    return perform(appointments.cancel, db, appointment_id, request.confirmed)
 
 
 @app.post("/appointments/{appointment_id}/reschedule")
-def reschedule_appointment(appointment_id: int, request: RescheduleRequest):
-    return perform(appointments.reschedule, appointment_id, request.slot_id, request.confirmed)
+def reschedule_appointment(
+    appointment_id: int, request: RescheduleRequest, db: Session = Depends(get_db)
+):
+    return perform(
+        appointments.reschedule, db, appointment_id, request.slot_id, request.confirmed
+    )
