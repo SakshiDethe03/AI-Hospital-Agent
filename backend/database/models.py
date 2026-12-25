@@ -5,6 +5,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     func,
     text,
@@ -66,3 +67,29 @@ class Appointment(Base):
     )
 
     slot: Mapped["Slot"] = relationship(back_populates="appointments")
+    reminders: Mapped[list["Reminder"]] = relationship(back_populates="appointment")
+    
+    
+class Reminder(Base):
+    __tablename__ = "reminders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    appointment_id: Mapped[int] = mapped_column(
+        ForeignKey("appointments.id"), nullable=False, index=True
+    )
+    reminder_type: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )  # confirmation | reschedule | cancellation | reminder_24h
+    recipient_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending"
+    )  # pending | sent | failed
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    appointment: Mapped["Appointment"] = relationship(back_populates="reminders")    
