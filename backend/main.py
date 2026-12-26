@@ -33,11 +33,11 @@ class RescheduleRequest(Confirmation):
     slot_id: int
 
 
-def perform(operation, *args):
+def perform(operation, *args, error_status: int = 409):
     try:
         return operation(*args)
     except appointments.BookingError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=error_status, detail=str(exc)) from exc
 
 
 @app.get("/")
@@ -51,10 +51,66 @@ def health(db: Session = Depends(get_db)):
     return {"status": "healthy", "database": "connected"}
 
 
-@app.get("/slots")
-def slots(specialty: str, db: Session = Depends(get_db)):
-    return appointments.available_slots(db, specialty)
+@app.get("/doctors")
+def doctors(specialty: str | None = None, db: Session = Depends(get_db)):
+    return appointments.list_doctors(db, specialty)
 
+
+@app.get("/slots")
+def slots(
+    specialty: str,
+    doctor_name: str | None = None,
+    target_date: str | None = None,
+    time_window: str | None = None,
+    db: Session = Depends(get_db),
+):
+    return perform(
+        appointments.available_slots,
+        db,
+        specialty,
+        doctor_name,
+        target_date,
+        time_window,
+        error_status=400,
+    )
+
+
+@app.get("/slots/alternatives")
+def slot_alternatives(
+    specialty: str,
+    doctor_name: str | None = None,
+    target_date: str | None = None,
+    time_window: str | None = None,
+    limit: int = 5,
+    db: Session = Depends(get_db),
+):
+    return perform(
+        appointments.suggest_alternatives,
+        db,
+        specialty,
+        doctor_name,
+        target_date,
+        time_window,
+        limit,
+        error_status=400,
+    )
+
+
+@app.get("/appointments")
+def list_appointments(
+    patient_name: str | None = None,
+    patient_email: str | None = None,
+    status: str | None = "booked",
+    db: Session = Depends(get_db),
+):
+    return perform(
+        appointments.list_patient_appointments,
+        db,
+        patient_name,
+        patient_email,
+        status,
+        error_status=400,
+    )
 
 @app.post("/appointments", status_code=201)
 def create_appointment(request: BookingRequest, db: Session = Depends(get_db)):
