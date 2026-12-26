@@ -13,6 +13,13 @@ class Settings(BaseSettings):
 
     openrouter_api_key: str = ""
     llm_model: str = ""
+    
+    # Optional SMTP email configuration (leave blank for log-only demo mode)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    email_from: str = ""
 
 
 @lru_cache
@@ -21,3 +28,4 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
