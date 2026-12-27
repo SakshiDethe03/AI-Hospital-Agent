@@ -1,12 +1,18 @@
+from uuid import uuid4
+
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from backend.database.models import Reminder
+from backend.services import appointments, notifications
+from backend.database.connection import get_db, initialize
+from backend.workflows.hospital_graph import chat_turn
+
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-
-from backend.database.connection import get_db, initialize
-from backend.services import appointments
 
 
 @asynccontextmanager
@@ -16,6 +22,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI Hospital Appointment Agent", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class BookingRequest(BaseModel):
@@ -138,3 +155,53 @@ def reschedule_appointment(
     return perform(
         appointments.reschedule, db, appointment_id, request.slot_id, request.confirmed
     )
+    
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    thread_id: str | None = Field(default=None, max_length=100)
+
+
+class ReminderTriggerRequest(BaseModel):
+    hours_ahead: int = Field(default=24, ge=1, le=168)
+
+
+@app.post("/chat")
+def chat(request: ChatRequest):
+    thread_id = (request.thread_id or "").strip() or str(uuid4())
+    try:
+        return chat_turn(thread_id=thread_id, user_message=request.message.strip())
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail="Unable to process chat request right now."
+        ) from exc
+
+
+@app.post("/reminders/send")
+def trigger_reminders(
+    request: ReminderTriggerRequest = ReminderTriggerRequest(),
+    db: Session = Depends(get_db),
+):
+    sent = notifications.send_due_reminders(db, hours_ahead=request.hours_ahead)
+    return {"count": len(sent), "reminders": sent}
+
+
+@app.get("/reminders")
+def list_reminders(limit: int = 20, db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Reminder).order_by(Reminder.created_at.desc()).limit(min(limit, 100))
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "appointment_id": r.appointment_id,
+            "reminder_type": r.reminder_type,
+            "recipient_email": r.recipient_email,
+            "status": r.status,
+            "message": r.message,
+            "sent_at": r.sent_at.isoformat() if r.sent_at else None,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]    
