@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from backend.agents.scheduling_agent import SchedulingResult
 from backend.database.connection import SessionLocal
 from backend.services.notifications import (
+    build_email_content,
     format_slot_time,
     get_appointment_details,
     record_and_send,
@@ -99,23 +100,19 @@ def run_communication_agent(result: SchedulingResult) -> CommunicationResult:
             }
             reminder_type, title = titles[result.status]
 
-            email_body = (
-                f"Hello {details['patient_name']},\n\n"
-                f"Your appointment update:\n"
-                f"- Status: {title}\n"
-                f"- Appointment ID: #{details['id']}\n"
-                f"- Doctor: {details['doctor']} ({details['specialty']})\n"
-                f"- Date & Time: {when}\n\n"
-                "Thank you for choosing our clinic."
+            subject, email_body, html_body = build_email_content(
+                reminder_type=reminder_type,
+                details=details,
             )
 
             notification = record_and_send(
                 db=db,
                 appointment_id=details["id"],
                 reminder_type=reminder_type,
-                subject=f"{title}: {details['doctor']} ({when})",
+                subject=subject,
                 message=email_body,
                 recipient_email=details["patient_email"],
+                html_message=html_body,
             )
 
         note = (

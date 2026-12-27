@@ -6,10 +6,12 @@ from sqlalchemy.orm import Session
 
 from backend.database.models import Appointment, Doctor, Slot
 
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
 TIME_WINDOWS: dict[str, tuple[int, int]] = {
-    "morning": (6, 12),    # 06:00 - 11:59 UTC (matches seeded 10:00)
-    "afternoon": (12, 17), # 12:00 - 16:59 UTC (matches seeded 14:00)
-    "evening": (17, 22),   # 17:00 - 21:59 UTC (matches seeded 18:00)
+    "morning": (6, 12),    # 06:00 - 11:59 IST (matches seeded 10:00 AM IST)
+    "afternoon": (12, 17), # 12:00 - 16:59 IST (matches seeded 2:30 PM IST)
+    "evening": (17, 22),   # 17:00 - 21:59 IST (matches seeded 6:00 PM IST)
 }
 
 class BookingError(ValueError):
@@ -64,9 +66,12 @@ def available_slots(
             day = date.fromisoformat(target_date.strip())
         except ValueError as exc:
             raise BookingError("Invalid date format. Use YYYY-MM-DD.") from exc
-        day_start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        day_start = datetime(day.year, day.month, day.day, tzinfo=IST)
         day_end = day_start + timedelta(days=1)
-        stmt = stmt.where(Slot.starts_at >= day_start, Slot.starts_at < day_end)
+        stmt = stmt.where(
+            Slot.starts_at >= day_start.astimezone(timezone.utc),
+            Slot.starts_at < day_end.astimezone(timezone.utc),
+        )
 
     window_bounds = None
     if time_window and time_window.strip():
@@ -79,7 +84,7 @@ def available_slots(
 
     results = []
     for row in rows:
-        starts_at: datetime = row["starts_at"].astimezone(timezone.utc)
+        starts_at: datetime = row["starts_at"].astimezone(IST)
         if window_bounds is not None:
             start_hour, end_hour = window_bounds
             if not (start_hour <= starts_at.hour < end_hour):
@@ -87,7 +92,7 @@ def available_slots(
         results.append(
             {
                 "id": row["id"],
-                "starts_at": starts_at.isoformat(),
+                "starts_at": row["starts_at"].astimezone(timezone.utc).isoformat(),
                 "doctor": row["doctor"],
                 "specialty": row["specialty"],
             }

@@ -1,3 +1,4 @@
+import html
 import smtplib
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -8,21 +9,164 @@ from sqlalchemy.orm import Session
 from backend.config import settings
 from backend.database.models import Appointment, Doctor, Reminder, Slot
 
+# India has no Daylight Saving Time, so a fixed UTC+05:30 offset works everywhere (incl. Windows)
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+_EMAIL_META = {
+    "confirmation": {
+        "title": "Appointment Confirmed",
+        "badge": "Confirmed",
+        "badge_bg": "#dcfce7",
+        "badge_color": "#166534",
+        "intro": "Your clinic appointment has been scheduled. Please keep these details for your visit.",
+        "note": "Please arrive 10 minutes before your scheduled time and carry a valid ID or previous prescriptions if relevant.",
+    },
+    "reschedule": {
+        "title": "Appointment Rescheduled",
+        "badge": "Rescheduled",
+        "badge_bg": "#e0f2fe",
+        "badge_color": "#0369a1",
+        "intro": "Your clinic appointment has been moved to the new date and time below.",
+        "note": "Please arrive 10 minutes before your updated time. Your previous slot has been released.",
+    },
+    "cancellation": {
+        "title": "Appointment Cancelled",
+        "badge": "Cancelled",
+        "badge_bg": "#ffe4e6",
+        "badge_color": "#9f1239",
+        "intro": "As requested, your clinic appointment below has been cancelled.",
+        "note": "Need to book a new visit? Just start a chat with the MedFlow Clinic assistant anytime.",
+    },
+    "reminder_24h": {
+        "title": "Upcoming Appointment Reminder",
+        "badge": "Reminder",
+        "badge_bg": "#fef3c7",
+        "badge_color": "#92400e",
+        "intro": "This is a friendly reminder about your upcoming visit at MedFlow Clinic.",
+        "note": "Please arrive 10 minutes early. If your plans have changed, let us know so we can reschedule your slot.",
+    },
+}
+
 
 def format_slot_time(iso_or_dt: str | datetime) -> str:
-    """Convert ISO timestamp or datetime into 'Sun, 27 Dec 2026 at 6:00 PM UTC'."""
+    """Convert ISO timestamp or datetime into 'Mon, 28 Dec 2026 at 6:00 PM IST'."""
     dt = (
         datetime.fromisoformat(iso_or_dt)
         if isinstance(iso_or_dt, str)
         else iso_or_dt
     )
-    dt = dt.astimezone(timezone.utc)
-    time_part = dt.strftime("%I:%M %p").lstrip("0")
-    return f"{dt.strftime('%a, %d %b %Y')} at {time_part} UTC"
+    dt_ist = dt.astimezone(IST)
+    time_part = dt_ist.strftime("%I:%M %p").lstrip("0")
+    return f"{dt_ist.strftime('%a, %d %b %Y')} at {time_part} IST"
 
 
-def _send_via_smtp(to_email: str, subject: str, body: str) -> bool:
-    """Send an email if SMTP settings are configured; return True if sent."""
+def build_email_content(
+    reminder_type: str,
+    details: dict,
+) -> tuple[str, str, str]:
+    """Return (subject, plain_text_body, html_body) for a transactional clinic email."""
+    meta = _EMAIL_META[reminder_type]
+    when_ist = format_slot_time(details["starts_at"])
+    patient_name = details["patient_name"]
+    doctor_name = details["doctor"]
+    specialty = details["specialty"]
+    appointment_id = details["id"]
+
+    subject = f"{meta['title']} - {doctor_name} | {when_ist}"
+
+    text_body = (
+        f"Hello {patient_name},\n\n"
+        f"{meta['intro']}\n\n"
+        f"Appointment Details\n"
+        f"-------------------\n"
+        f"Status         : {meta['badge']}\n"
+        f"Appointment ID : #{appointment_id}\n"
+        f"Patient        : {patient_name}\n"
+        f"Doctor         : {doctor_name}\n"
+        f"Department     : {specialty}\n"
+        f"Date & Time    : {when_ist} (UTC+5:30)\n\n"
+        f"{meta['note']}\n\n"
+        f"Warm regards,\n"
+        f"MedFlow Clinic — Appointment Desk\n\n"
+        f"Note: This is an automated transactional message regarding your appointment."
+    )
+
+    safe_patient = html.escape(patient_name)
+    safe_doctor = html.escape(doctor_name)
+    safe_specialty = html.escape(specialty)
+    safe_when = html.escape(when_ist)
+    safe_title = html.escape(meta["title"])
+    safe_badge = html.escape(meta["badge"])
+    safe_intro = html.escape(meta["intro"])
+    safe_note = html.escape(meta["note"])
+
+    html_body = f"""<!DOCTYPE html>
+<html lang="en">
+  <body style="margin:0;padding:0;background-color:#f3f6f8;font-family:'Segoe UI',Arial,sans-serif;color:#152232;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f3f6f8;padding:24px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background-color:#ffffff;border:1px solid #dce5ed;border-radius:12px;overflow:hidden;">
+            <tr>
+              <td style="background-color:#0f766e;padding:20px 24px;">
+                <p style="margin:0;font-size:18px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">MedFlow Clinic</p>
+                <p style="margin:4px 0 0;font-size:12px;color:#ccfbf1;">Patient Appointment &amp; Follow-Up Desk</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px;">
+                <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background-color:{meta['badge_bg']};color:{meta['badge_color']};">{safe_badge}</span>
+                <h2 style="margin:12px 0 8px;font-size:20px;color:#0f1e2e;">{safe_title}</h2>
+                <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#475569;">
+                  Hello <strong>{safe_patient}</strong>,<br />
+                  {safe_intro}
+                </p>
+
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f7fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:18px;">
+                  <tr>
+                    <td style="padding:10px 14px;font-size:13px;color:#64748b;border-bottom:1px solid #e2e8f0;width:40%;">Appointment ID</td>
+                    <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f1e2e;border-bottom:1px solid #e2e8f0;">#{appointment_id}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:10px 14px;font-size:13px;color:#64748b;border-bottom:1px solid #e2e8f0;">Doctor</td>
+                    <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f1e2e;border-bottom:1px solid #e2e8f0;">{safe_doctor}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:10px 14px;font-size:13px;color:#64748b;border-bottom:1px solid #e2e8f0;">Department</td>
+                    <td style="padding:10px 14px;font-size:13px;font-weight:600;color:#0f1e2e;border-bottom:1px solid #e2e8f0;">{safe_specialty}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:10px 14px;font-size:13px;color:#64748b;">Date &amp; Time</td>
+                    <td style="padding:10px 14px;font-size:13px;font-weight:700;color:#0f766e;">{safe_when} <span style="font-weight:400;color:#64748b;">(UTC+5:30)</span></td>
+                  </tr>
+                </table>
+
+                <p style="margin:0 0 18px;font-size:13px;line-height:1.5;color:#475569;">{safe_note}</p>
+                <p style="margin:0;font-size:13px;color:#152232;">Warm regards,<br /><strong>MedFlow Clinic — Appointment Desk</strong></p>
+              </td>
+            </tr>
+            <tr>
+              <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;font-size:11px;line-height:1.45;color:#64748b;">
+                You are receiving this transactional message regarding your appointment at MedFlow Clinic. For medical emergencies, please contact local emergency services immediately.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>"""
+
+    return subject, text_body, html_body
+
+
+def _send_via_smtp(
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+) -> bool:
+    """Send a multipart plain-text + HTML email via SMTP if configured."""
     if not (
         settings.smtp_host
         and settings.smtp_user
@@ -35,7 +179,10 @@ def _send_via_smtp(to_email: str, subject: str, body: str) -> bool:
     msg["Subject"] = subject
     msg["From"] = settings.email_from or settings.smtp_user
     msg["To"] = to_email
+    msg["Reply-To"] = settings.smtp_user
     msg.set_content(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
         server.starttls()
@@ -51,6 +198,7 @@ def record_and_send(
     subject: str,
     message: str,
     recipient_email: str = "",
+    html_message: str | None = None,
 ) -> dict:
     """Send email via SMTP when configured, otherwise log cleanly in Postgres."""
     status = "logged"
@@ -58,7 +206,7 @@ def record_and_send(
 
     if recipient_email and settings.smtp_host:
         try:
-            if _send_via_smtp(recipient_email, subject, message):
+            if _send_via_smtp(recipient_email, subject, message, html_body=html_message):
                 status = "sent"
                 sent_at = datetime.now(timezone.utc)
         except Exception:
@@ -147,24 +295,23 @@ def send_due_reminders(db: Session, hours_ahead: int = 24) -> list[dict]:
 
     results = []
     for row in db.execute(stmt).mappings().all():
-        when = format_slot_time(row["starts_at"])
-        subject = f"Appointment Reminder: {row['doctor']} ({when})"
-        body = (
-            f"Hello {row['patient_name']},\n\n"
-            f"This is a friendly reminder for your upcoming {row['specialty']} appointment:\n"
-            f"- Appointment ID: #{row['id']}\n"
-            f"- Doctor: {row['doctor']}\n"
-            f"- Date & Time: {when}\n\n"
-            "If you need to reschedule or cancel, please reply to our clinic assistant."
-        )
+        details = {
+            "id": row["id"],
+            "patient_name": row["patient_name"],
+            "doctor": row["doctor"],
+            "specialty": row["specialty"],
+            "starts_at": row["starts_at"],
+        }
+        subject, text_body, html_body = build_email_content("reminder_24h", details)
         results.append(
             record_and_send(
                 db=db,
                 appointment_id=row["id"],
                 reminder_type="reminder_24h",
                 subject=subject,
-                message=body,
+                message=text_body,
                 recipient_email=row["patient_email"],
+                html_message=html_body,
             )
         )
     return results

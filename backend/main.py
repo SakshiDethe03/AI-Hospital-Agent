@@ -1,4 +1,7 @@
+import logging
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, text
@@ -173,6 +176,7 @@ def chat(request: ChatRequest):
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Chat turn failed for thread_id=%s", thread_id)
         raise HTTPException(
             status_code=500, detail="Unable to process chat request right now."
         ) from exc

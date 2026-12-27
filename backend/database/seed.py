@@ -12,13 +12,15 @@ DEMO_DOCTORS = [
     ("Dr. Rohan Kulkarni", "General Medicine"),
 ]
 
-SLOT_HOURS_UTC = (10, 14, 18)  # morning, afternoon, evening
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+# Realistic Indian clinic hours: 10:00 AM, 2:30 PM, 6:00 PM IST (stored as UTC in Postgres)
+SLOT_TIMES_IST = ((10, 0), (14, 30), (18, 0))
 
 
 def seed() -> None:
     initialize()
-    base_day = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
-        minute=0, second=0, microsecond=0
+    base_day_ist = (datetime.now(IST) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
     )
 
     with SessionLocal() as db:
@@ -35,8 +37,11 @@ def seed() -> None:
                 db.flush()  # assigns doctor.id now, before committing
 
             for offset in range(3):
-                for hour in SLOT_HOURS_UTC:
-                    starts_at = (base_day + timedelta(days=offset)).replace(hour=hour)
+                for hour, minute in SLOT_TIMES_IST:
+                    starts_at_ist = (base_day_ist + timedelta(days=offset)).replace(
+                        hour=hour, minute=minute
+                    )
+                    starts_at = starts_at_ist.astimezone(timezone.utc)
                     exists = db.scalar(
                         select(Slot).where(
                             Slot.doctor_id == doctor.id,

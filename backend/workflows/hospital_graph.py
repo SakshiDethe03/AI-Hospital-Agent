@@ -15,6 +15,7 @@ class HospitalState(TypedDict, total=False):
     scheduling_result: dict | None
     reply: str
     notification: dict | None
+    handled_locally: bool
 
 
 _CARRY_OVER_STATUSES = {"needs_info", "needs_confirmation", "options_found"}
@@ -55,9 +56,46 @@ def _merge_with_previous(
     return ParsedRequest(**merged)
 
 
+_DECLINE_PHRASES = {
+    "no",
+    "no, let me change that",
+    "change",
+    "change details",
+    "wait",
+    "not yet",
+    "cancel that",
+    "never mind",
+    "nevermind",
+}
+
+
 def understand_node(state: HospitalState) -> dict:
     history = state.get("history") or []
     user_message = state["user_message"]
+    prev_result = state.get("scheduling_result") or {}
+
+    # Handle explicit "Change details" / decline cleanly without risking an LLM error
+    if (
+        prev_result.get("status") == "needs_confirmation"
+        and user_message.strip().lower().rstrip(".!") in _DECLINE_PHRASES
+    ):
+        prev_req = dict(state.get("parsed_request") or {})
+        prev_req["confirmed"] = False
+        reply = (
+            "No problem — I haven't booked or changed anything. "
+            "Tell me what you'd like to update (slot, date, doctor, name, or email)."
+        )
+        new_history = list(history)
+        new_history.append({"role": "user", "content": user_message})
+        new_history.append({"role": "assistant", "content": reply})
+        return {
+            "parsed_request": prev_req,
+            "scheduling_result": {"status": "needs_info", "summary": reply},
+            "reply": reply,
+            "notification": None,
+            "history": new_history,
+            "handled_locally": True,
+        }
 
     parsed = understand_request(user_message, history=history)
     parsed = _merge_with_previous(
@@ -69,12 +107,15 @@ def understand_node(state: HospitalState) -> dict:
     return {
         "parsed_request": parsed.model_dump(),
         "notification": None,
+        "handled_locally": False,
     }
 
 
 def route_after_understand(
     state: HospitalState,
-) -> Literal["guardrail", "schedule"]:
+) -> Literal["guardrail", "schedule", "done"]:
+    if state.get("handled_locally"):
+        return "done"
     parsed = state.get("parsed_request") or {}
     if parsed.get("intent") in ("medical_question", "out_of_scope"):
         return "guardrail"
@@ -135,6 +176,7 @@ def build_hospital_graph():
         {
             "guardrail": "guardrail",
             "schedule": "schedule",
+            "done": END,
         },
     )
     graph.add_edge("guardrail", END)

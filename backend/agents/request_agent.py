@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.agents.llm import get_llm
 
@@ -58,15 +58,48 @@ class ParsedRequest(BaseModel):
         ),
     )
 
+    @field_validator(
+        "specialty",
+        "doctor_name",
+        "target_date",
+        "time_window",
+        "patient_name",
+        "patient_email",
+        "slot_id",
+        "appointment_id",
+        "guardrail_message",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_null_strings(cls, value):
+        """Some OpenRouter models emit 'None' or 'null' strings instead of JSON null."""
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if cleaned.lower() in ("", "none", "null", "nil", "n/a", "na", "unknown"):
+                return None
+            return cleaned
+        return value
+
+    @field_validator("time_window", mode="before")
+    @classmethod
+    def _normalize_time_window(cls, value):
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned if cleaned in ("morning", "afternoon", "evening") else None
+        return value
+
+
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
 
 def _build_system_prompt() -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(IST)
     today_str = now.date().isoformat()
     weekday_str = now.strftime("%A")
 
     return f"""You are the Request Understanding Agent for a small clinic's administrative appointment system.
 
-Today's UTC date is {today_str} ({weekday_str}).
+Today's date (IST, UTC+5:30) is {today_str} ({weekday_str}).
 Available clinic specialties: Dermatology, Pediatrics, General Medicine.
 
 Your job is to extract structured appointment details from the user's message:
@@ -79,7 +112,7 @@ Your job is to extract structured appointment details from the user's message:
 4. SAFETY GUARDRAIL: You must NEVER provide medical diagnosis, symptom evaluation, treatment plans, or medication advice.
    - If the user asks for medical advice/diagnosis (e.g. "what medicine for my rash?", "do I have flu?"), set intent="medical_question" and write a polite guardrail_message stating you only handle appointment scheduling and recommending they consult a qualified doctor (or emergency services if urgent).
    - If the request is unrelated to clinic appointments, set intent="out_of_scope" with a brief guardrail_message.
-5. Do not invent details that were not stated in the conversation."""
+5. Do not invent details that were not stated in the conversation. Use JSON null (never the string "None") for unknown optional fields."""
 
 
 def understand_request(

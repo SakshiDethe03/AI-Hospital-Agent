@@ -44,15 +44,16 @@ const SPECIALTY_TONES = {
 function formatSlotTime(isoString) {
   const date = new Date(isoString);
   return (
-    new Intl.DateTimeFormat("en-GB", {
+    new Intl.DateTimeFormat("en-IN", {
       weekday: "short",
       day: "2-digit",
       month: "short",
+      year: "numeric",
       hour: "numeric",
       minute: "2-digit",
       hour12: true,
-      timeZone: "UTC",
-    }).format(date) + " UTC"
+      timeZone: "Asia/Kolkata",
+    }).format(date) + " IST"
   );
 }
 
