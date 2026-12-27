@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,12 +15,36 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     llm_model: str = ""
     
+    # Comma-separated allowed frontend origins (no trailing slashes)
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
     # Optional SMTP email configuration (leave blank for log-only demo mode)
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
     smtp_password: str = ""
     email_from: str = ""
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        """Auto-switch Neon/Render postgres:// or postgresql:// URLs to psycopg v3."""
+        if isinstance(value, str):
+            url = value.strip()
+            if url.startswith("postgres://"):
+                return "postgresql+psycopg://" + url[len("postgres://") :]
+            if url.startswith("postgresql://"):
+                return "postgresql+psycopg://" + url[len("postgresql://") :]
+            return url
+        return value
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
 
 
 @lru_cache
