@@ -8,7 +8,7 @@ An AI scheduling assistant for small hospitals, clinics, and diagnostic centres.
 
 ## Live Demo
 
-- **Live App:** _Add your deployed link here_
+- **Live App:** [medflow-ai](https://hospital-ai-agent-01.vercel.app/)
 
 ---
 
