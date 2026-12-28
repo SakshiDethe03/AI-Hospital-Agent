@@ -28,6 +28,23 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     email_from: str = ""
 
+    @field_validator(
+        "brevo_api_key",
+        "smtp_host",
+        "smtp_user",
+        "smtp_password",
+        "email_from",
+        "openrouter_api_key",
+        "llm_model",
+        mode="before",
+    )
+    @classmethod
+    def _strip_quotes_and_spaces(cls, value):
+        """Render and cloud dashboards keep literal quotes if pasted from .env."""
+        if isinstance(value, str):
+            return value.strip().strip('"').strip("'")
+        return value
+
     @field_validator("database_url", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:

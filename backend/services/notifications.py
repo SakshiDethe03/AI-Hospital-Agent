@@ -228,6 +228,10 @@ def _send_via_brevo(
     }
     response = httpx.post(BREVO_API_URL, json=payload, headers=headers, timeout=15.0)
     if response.is_error:
+        print(
+            f"[EMAIL ERROR] Brevo API {response.status_code}: {response.text}",
+            flush=True,
+        )
         logger.error("Brevo API error %s: %s", response.status_code, response.text)
     response.raise_for_status()
     return True

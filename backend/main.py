@@ -1,6 +1,10 @@
 import logging
 from uuid import uuid4
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s: %(name)s: %(message)s",
+)
 logger = logging.getLogger(__name__)
 
 from fastapi.middleware.cors import CORSMiddleware
