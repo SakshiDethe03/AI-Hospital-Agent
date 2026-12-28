@@ -113,6 +113,14 @@ def run_communication_agent(result: SchedulingResult) -> CommunicationResult:
                 message=email_body,
                 recipient_email=details["patient_email"],
                 html_message=html_body,
+                extra_data={
+                    "patient_name": details["patient_name"],
+                    "appointment_id": details["id"],
+                    "reminder_type": reminder_type,
+                    "doctor": details["doctor"],
+                    "specialty": details["specialty"],
+                    "date_time": when,
+                },
             )
 
         note = (

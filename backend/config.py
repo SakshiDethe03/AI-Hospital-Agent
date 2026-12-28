@@ -18,7 +18,11 @@ class Settings(BaseSettings):
     # Comma-separated allowed frontend origins (no trailing slashes)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Preferred for cloud hosts (Render Free blocks SMTP port 587)
+    # Optional Langflow email automation webhook / Run API URL
+    langflow_webhook_url: str = ""
+    langflow_api_key: str = ""
+
+    # Preferred direct cloud email API (Render Free blocks SMTP port 587)
     brevo_api_key: str = ""
 
     # Optional SMTP email configuration (great for local dev with Gmail App Password)
@@ -29,6 +33,8 @@ class Settings(BaseSettings):
     email_from: str = ""
 
     @field_validator(
+        "langflow_webhook_url",
+        "langflow_api_key",
         "brevo_api_key",
         "smtp_host",
         "smtp_user",

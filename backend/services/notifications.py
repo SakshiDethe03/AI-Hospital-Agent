@@ -1,4 +1,5 @@
 import html
+import json
 import logging
 import smtplib
 
@@ -237,6 +238,55 @@ def _send_via_brevo(
     return True
 
 
+def _send_via_langflow(
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+    extra_data: dict | None = None,
+) -> bool:
+    """Trigger a Langflow webhook or /api/v1/run/ workflow for email automation."""
+    url = settings.langflow_webhook_url
+    if not (url and to_email):
+        return False
+
+    event_data = {
+        "patient_name": (extra_data or {}).get("patient_name", ""),
+        "patient_email": to_email,
+        "appointment_id": (extra_data or {}).get("appointment_id"),
+        "reminder_type": (extra_data or {}).get("reminder_type", ""),
+        "doctor": (extra_data or {}).get("doctor", ""),
+        "specialty": (extra_data or {}).get("specialty", ""),
+        "date_time": (extra_data or {}).get("date_time", ""),
+        "subject": subject,
+        "message": body,
+        "html_message": html_body or "",
+    }
+
+    if "/api/v1/run/" in url:
+        payload = {
+            "input_value": json.dumps(event_data),
+            "input_type": "chat",
+            "output_type": "chat",
+        }
+    else:
+        payload = event_data
+
+    headers = {"content-type": "application/json", "accept": "application/json"}
+    if settings.langflow_api_key:
+        headers["x-api-key"] = settings.langflow_api_key
+
+    response = httpx.post(url, json=payload, headers=headers, timeout=20.0)
+    if response.is_error:
+        print(
+            f"[EMAIL ERROR] Langflow API {response.status_code}: {response.text}",
+            flush=True,
+        )
+        logger.error("Langflow API error %s: %s", response.status_code, response.text)
+    response.raise_for_status()
+    return True
+
+
 def record_and_send(
     db: Session,
     appointment_id: int,
@@ -245,18 +295,33 @@ def record_and_send(
     message: str,
     recipient_email: str = "",
     html_message: str | None = None,
+    extra_data: dict | None = None,
 ) -> dict:
-    """Send email via Brevo HTTPS API (preferred) or SMTP, otherwise log in Postgres."""
+    """Send email via Langflow (preferred), Brevo API, or SMTP; otherwise log in Postgres."""
     status = "logged"
     sent_at = None
 
-    if recipient_email and (settings.brevo_api_key or settings.smtp_host):
+    has_provider = bool(
+        settings.langflow_webhook_url or settings.brevo_api_key or settings.smtp_host
+    )
+    if recipient_email and has_provider:
         try:
-            sent = (
-                _send_via_brevo(recipient_email, subject, message, html_body=html_message)
-                if settings.brevo_api_key
-                else _send_via_smtp(recipient_email, subject, message, html_body=html_message)
-            )
+            if settings.langflow_webhook_url:
+                sent = _send_via_langflow(
+                    recipient_email,
+                    subject,
+                    message,
+                    html_body=html_message,
+                    extra_data=extra_data,
+                )
+            elif settings.brevo_api_key:
+                sent = _send_via_brevo(
+                    recipient_email, subject, message, html_body=html_message
+                )
+            else:
+                sent = _send_via_smtp(
+                    recipient_email, subject, message, html_body=html_message
+                )
             if sent:
                 status = "sent"
                 sent_at = datetime.now(timezone.utc)
@@ -368,6 +433,14 @@ def send_due_reminders(db: Session, hours_ahead: int = 24) -> list[dict]:
                 message=text_body,
                 recipient_email=row["patient_email"],
                 html_message=html_body,
+                extra_data={
+                    "patient_name": row["patient_name"],
+                    "appointment_id": row["id"],
+                    "reminder_type": "reminder_24h",
+                    "doctor": row["doctor"],
+                    "specialty": row["specialty"],
+                    "date_time": format_slot_time(row["starts_at"]),
+                },
             )
         )
     return results
