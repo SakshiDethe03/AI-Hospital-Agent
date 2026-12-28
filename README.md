@@ -54,7 +54,7 @@ The app uses a **3-agent LangGraph workflow**:
 - **AI Workflow:** LangGraph, LangChain, OpenRouter
 - **Database:** PostgreSQL (Docker), SQLAlchemy
 - **Frontend:** React (Vite)
-- **Email:** SMTP (Gmail App Password) with database log fallback
+- **Email:** Langflow webhook ([medflow_email_automation.json](langflow/medflow_email_automation.json)), Brevo HTTPS API, or SMTP (with DB log fallback)
 - **Testing:** Pytest
 
 ---
