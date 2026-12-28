@@ -276,7 +276,13 @@ def _send_via_langflow(
     if settings.langflow_api_key:
         headers["x-api-key"] = settings.langflow_api_key
 
-    response = httpx.post(url, json=payload, headers=headers, timeout=20.0)
+    response = httpx.post(
+        url,
+        json=payload,
+        headers=headers,
+        timeout=20.0,
+        follow_redirects=True,
+    )
     if response.is_error:
         print(
             f"[EMAIL ERROR] Langflow API {response.status_code}: {response.text}",
