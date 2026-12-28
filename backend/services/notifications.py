@@ -227,6 +227,8 @@ def _send_via_brevo(
         "accept": "application/json",
     }
     response = httpx.post(BREVO_API_URL, json=payload, headers=headers, timeout=15.0)
+    if response.is_error:
+        logger.error("Brevo API error %s: %s", response.status_code, response.text)
     response.raise_for_status()
     return True
 
