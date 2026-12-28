@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     # Comma-separated allowed frontend origins (no trailing slashes)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Optional SMTP email configuration (leave blank for log-only demo mode)
+    # Preferred for cloud hosts (Render Free blocks SMTP port 587)
+    brevo_api_key: str = ""
+
+    # Optional SMTP email configuration (great for local dev with Gmail App Password)
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""

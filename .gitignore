@@ -12,3 +12,5 @@ wheels/
 *.db
 *.db-*
 .pytest_cache/
+.neon
+node_modules/

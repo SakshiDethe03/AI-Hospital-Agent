@@ -1,7 +1,13 @@
 import html
+import logging
 import smtplib
+
+logger = logging.getLogger(__name__)
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parseaddr
+
+import httpx
 
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
@@ -191,6 +197,40 @@ def _send_via_smtp(
     return True
 
 
+BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+def _send_via_brevo(
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: str | None = None,
+) -> bool:
+    """Send a transactional email via Brevo HTTPS API (works on Render Free Tier)."""
+    raw_from = settings.email_from or settings.smtp_user
+    sender_name, sender_email = parseaddr(raw_from)
+    if not (settings.brevo_api_key and sender_email and to_email):
+        return False
+
+    payload: dict = {
+        "sender": {"name": sender_name or "MedFlow Clinic", "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": body,
+    }
+    if html_body:
+        payload["htmlContent"] = html_body
+
+    headers = {
+        "api-key": settings.brevo_api_key,
+        "content-type": "application/json",
+        "accept": "application/json",
+    }
+    response = httpx.post(BREVO_API_URL, json=payload, headers=headers, timeout=15.0)
+    response.raise_for_status()
+    return True
+
+
 def record_and_send(
     db: Session,
     appointment_id: int,
@@ -200,16 +240,26 @@ def record_and_send(
     recipient_email: str = "",
     html_message: str | None = None,
 ) -> dict:
-    """Send email via SMTP when configured, otherwise log cleanly in Postgres."""
+    """Send email via Brevo HTTPS API (preferred) or SMTP, otherwise log in Postgres."""
     status = "logged"
     sent_at = None
 
-    if recipient_email and settings.smtp_host:
+    if recipient_email and (settings.brevo_api_key or settings.smtp_host):
         try:
-            if _send_via_smtp(recipient_email, subject, message, html_body=html_message):
+            sent = (
+                _send_via_brevo(recipient_email, subject, message, html_body=html_message)
+                if settings.brevo_api_key
+                else _send_via_smtp(recipient_email, subject, message, html_body=html_message)
+            )
+            if sent:
                 status = "sent"
                 sent_at = datetime.now(timezone.utc)
         except Exception:
+            logger.exception(
+                "Failed to send %s email for appointment_id=%s",
+                reminder_type,
+                appointment_id,
+            )
             status = "failed"
 
     reminder = Reminder(
